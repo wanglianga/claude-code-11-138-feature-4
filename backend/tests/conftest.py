@@ -1,7 +1,15 @@
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
+
+# 在导入应用前，为本进程指定唯一且共享的应用工作区，
+# 让 test_api.py 与 test_search_api.py 落到同一目录；每次 pytest 运行都是全新目录。
+_TEST_WS = Path(tempfile.mkdtemp(prefix="zwb-test-"))
+os.environ.setdefault("APP_WORKSPACE", str(_TEST_WS / "workspace"))
+os.environ.setdefault("APP_STATIC_DIR", str(_TEST_WS / "no-static"))
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 

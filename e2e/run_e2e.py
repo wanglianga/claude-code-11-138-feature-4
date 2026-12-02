@@ -217,6 +217,140 @@ def main() -> int:
         call("POST", f"/api/jobs/{job2['id']}/cancel", expect=200)
         j2 = call("GET", f"/api/jobs/{job2['id']}")
         check("取消请求已持久登记", j2["cancel_requested"] is True)
+
+        print("== 13. 嵌套内容查找：同名 notes、跨块词、emoji、坏内包、连续查询 ==")
+        call("POST", "/api/samples/nested-search", expect=200)
+        # 上传登记嵌套样本（根与内包都有 notes.txt）
+        nested_path = WORKSPACE / "samples" / "sample-nested-search.zip"
+        with open(nested_path, "rb") as fh:
+            boundary = "----e2eboundary"
+            body = (
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
+                f"filename=\"nested.zip\"\r\nContent-Type: application/zip\r\n\r\n"
+            ).encode() + fh.read() + f"\r\n--{boundary}--\r\n".encode()
+        req = urllib.request.Request(
+            BASE + "/api/archives/upload", data=body, method="POST",
+            headers={**{"Content-Type": f"multipart/form-data; boundary={boundary}",
+                        "Authorization": f"Bearer {TOKEN}"}},
+        )
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            nested_arc = json.loads(resp.read().decode())
+        check("嵌套样本登记成功", nested_arc["file_count"] >= 8)
+
+        sess = call("POST", "/api/search/sessions", {
+            "archive_id": nested_arc["archive_id"], "max_depth": 3,
+            "max_item_bytes": 8 * 1024 * 1024, "max_total_bytes": 32 * 1024 * 1024,
+        }, 200)
+        sid = sess["id"]
+
+        def wait_search(session_id, timeout=30):
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                s = call("GET", f"/api/search/sessions/{session_id}")
+                if s["status"] in ("prepared", "limit_reached", "cancelled", "failed"):
+                    return s
+                time.sleep(0.2)
+            raise TimeoutError("查找会话准备超时")
+
+        sess = wait_search(sid)
+        check("会话准备完成", sess["status"] == "prepared", sess["status"])
+        prep = sess["prep_report_json"]
+        check("首次准备量被明示（原文字节/副本/索引）",
+              prep["range_bytes_used"] > 0 and prep["copy_bytes_total"] > 0
+              and prep["index_bytes_total"] > 0)
+        cats = {p["category"] for p in prep["problems"]}
+        check("坏压缩流/非UTF-8/非法路径/不参与 分类齐全",
+              {"bad_zip_stream", "non_utf8_text", "unsafe_path", "not_eligible"} <= cats)
+        notes_chains = {tuple(t["chain"]) for t in prep["prepared_texts"]
+                        if t["name"] == "notes.txt"}
+        check("根与内包同名 notes.txt 是不同序号链",
+              (1,) in notes_chains and (2, 1) in notes_chains)
+        deep = [t for t in prep["prepared_texts"] if t["name"] == "deep/notes.txt"]
+        check("损坏内包不影响兄弟 deep 文本准备", len(deep) == 1)
+
+        # 连续查询：第一次与后续的解码/索引成本分开核算
+        q1 = call("POST", f"/api/search/sessions/{sid}/queries",
+                  {"term": "MAGICWORD"}, 200)["report_json"]
+        check("共享词命中根层与内包同名 notes",
+              {tuple(h["chain"]) for h in q1["hits"]} >= {(1,), (2, 1)})
+        check("完整覆盖时未查清单为空", q1["not_searched"] == [])
+        q_rare = call("POST", f"/api/search/sessions/{sid}/queries",
+                      {"term": "the-quote-you-remember"}, 200)["report_json"]
+        check("换词后只解码候选（解码量下降）",
+              q_rare["decoded_bytes"] < q1["decoded_bytes"])
+        check("每次查询都读取索引并单独计字节", q_rare["index_bytes_read"] > 0)
+        check("区分大小写：小写词无命中",
+              call("POST", f"/api/search/sessions/{sid}/queries",
+                   {"term": "magicword"}, 200)["report_json"]["hits"] == [])
+
+        # 跨解码块关键词与 emoji 双口径范围
+        q_cross = call("POST", f"/api/search/sessions/{sid}/queries",
+                       {"term": "CROSSCHUNK"}, 200)["report_json"]
+        check("跨 64KiB 块关键词命中两处", len(q_cross["hits"]) == 2)
+        first = q_cross["hits"][0]
+        check("跨块命中按字节映射准确", first["byte_start"] == 65531
+              and first["byte_end"] == 65541)
+        q_emoji = call("POST", f"/api/search/sessions/{sid}/queries",
+                       {"term": "😀"}, 200)["report_json"]
+        check("emoji 词可查且字节范围宽于码点范围",
+              all((h["byte_end"] - h["byte_start"]) > (h["cp_end"] - h["cp_start"])
+                  for h in q_emoji["hits"]))
+        # 短词（<3 码点）正确回扫
+        q_short = call("POST", f"/api/search/sessions/{sid}/queries",
+                       {"term": "ab"}, 200)["report_json"]
+        check("少于三码点的词正常返回（不报错）", "hits" in q_short)
+
+        # 点击命中：按成员链重开真实原文窗口
+        hit = q1["hits"][0]
+        win = call("POST", f"/api/search/sessions/{sid}/window",
+                   {"chain": hit["chain"], "cp_start": hit["cp_start"],
+                    "cp_end": hit["cp_end"]}, 200)
+        check("原文窗口命中文本一致", win["hit"]["matched"] == "MAGICWORD")
+        check("窗口字节范围不越界",
+              0 <= win["window"]["byte_start"] <= win["hit"]["byte_start"]
+              and win["window"]["byte_end"] <= win["text_byte_length"])
+
+        # 源包更换：旧结果保留但开窗被拒
+        arc_path = WORKSPACE / "archives" / f"{nested_arc['archive_id']}.zip"
+        original_bytes = arc_path.read_bytes()
+        try:
+            arc_path.write_bytes(b"PK" + b"\x00" * 60)
+            r = call("POST", f"/api/search/sessions/{sid}/window",
+                     {"chain": hit["chain"], "cp_start": hit["cp_start"],
+                      "cp_end": hit["cp_end"]}, 409)
+            check("源包更换后拒绝跳入新同名成员", r.get("error") == "source_changed")
+            src = call("GET", f"/api/search/sessions/{sid}/source")
+            check("源状态接口标记不一致", src["source_matches"] is False)
+        finally:
+            arc_path.write_bytes(original_bytes)
+
+        # 导出清单含源链与配额口径
+        exported = call("GET", f"/api/search/sessions/{sid}/export", 200)
+        check("导出含配额口径", "quota_basis" in exported and "quota" in exported)
+        check("导出命中含源序号链",
+              all("source_chain" in h for h in exported["queries"][0]["hits"]))
+        check("导出含未纳入/故障清单", len(exported["problems"]) >= 4)
+
+        # 取消留下明确覆盖边界：深度 0 + 立即取消的会话
+        s2 = call("POST", "/api/search/sessions", {
+            "archive_id": nested_arc["archive_id"], "max_depth": 0,
+            "max_item_bytes": 8 * 1024 * 1024, "max_total_bytes": 32 * 1024 * 1024,
+        }, 200)
+        call("POST", f"/api/search/sessions/{s2['id']}/cancel", 200)
+        s2 = wait_search(s2["id"])
+        check("取消后给出覆盖边界",
+              s2["status"] in ("cancelled", "prepared")
+              and bool(s2["prep_report_json"].get("coverage_boundary")))
+
+        # 到限未进入子包单列，不伪称全包已查
+        s3 = call("POST", "/api/search/sessions", {
+            "archive_id": nested_arc["archive_id"], "max_depth": 3,
+            "max_item_bytes": 8 * 1024 * 1024, "max_total_bytes": 2048,
+        }, 200)
+        s3 = wait_search(s3["id"])
+        not_entered = [p for p in s3["prep_report_json"]["problems"]
+                       if p["category"] == "not_entered"]
+        check("到限未进入成员被单列", s3["status"] == "limit_reached" and not_entered)
     finally:
         server.send_signal(signal.SIGTERM)
         try:

@@ -5,10 +5,7 @@ from pathlib import Path
 
 import pytest
 
-# 必须在导入应用前指定工作区
-_tmp = tempfile.mkdtemp()
-os.environ["APP_WORKSPACE"] = str(Path(_tmp) / "workspace")
-os.environ["APP_STATIC_DIR"] = str(Path(_tmp) / "no-static")
+# 应用工作区由 conftest.py 在导入应用前统一指定（本进程内各测试模块共享）
 
 from fastapi.testclient import TestClient  # noqa: E402
 

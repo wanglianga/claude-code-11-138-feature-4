@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   api, clearToken, getToken, PHASE_LABELS, TRANSIENT_PHASES,
 } from "./api.js";
+import NestedSearch from "./NestedSearch.jsx";
 
 const TERMINAL = new Set([
   "committed", "failed", "cancelled", "rolled_back", "needs_manual_recovery",
@@ -635,6 +636,8 @@ function Workbench({ username, onLogout }) {
             </div>
           </section>
         )}
+
+        <NestedSearch archives={archives} showNotice={showNotice} />
 
         <section className="card">
           <h2><span className="step-no">5</span>作业列表（重启后按 SQLite + 日志恢复）</h2>

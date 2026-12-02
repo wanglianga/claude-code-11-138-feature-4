@@ -35,6 +35,26 @@ CREATE TABLE IF NOT EXISTS job_events (
     level TEXT NOT NULL,
     message TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS search_sessions (
+    id TEXT PRIMARY KEY,
+    archive_id TEXT NOT NULL,
+    source_sha256 TEXT NOT NULL,
+    quota_json TEXT NOT NULL,
+    status TEXT NOT NULL,
+    prep_report_json TEXT NOT NULL DEFAULT '{}',
+    progress_json TEXT NOT NULL DEFAULT '{}',
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS search_queries (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    term TEXT NOT NULL,
+    status TEXT NOT NULL,
+    report_json TEXT NOT NULL DEFAULT '{}',
+    created_at REAL NOT NULL
+);
 """
 
 
@@ -88,4 +108,18 @@ def row_to_job(row: sqlite3.Row) -> dict:
         d[key] = json.loads(d[key]) if d[key] else ({} if key in ("decisions", "progress_json") else None)
     d["cancel_requested"] = bool(d["cancel_requested"])
     d["fail_recovery"] = bool(d["fail_recovery"])
+    return d
+
+
+def row_to_search_session(row: sqlite3.Row) -> dict:
+    d = dict(row)
+    for key in ("quota_json", "prep_report_json", "progress_json"):
+        d[key] = json.loads(d[key]) if d[key] else {}
+    d["cancel_requested"] = bool(d["cancel_requested"])
+    return d
+
+
+def row_to_search_query(row: sqlite3.Row) -> dict:
+    d = dict(row)
+    d["report_json"] = json.loads(d["report_json"]) if d["report_json"] else {}
     return d

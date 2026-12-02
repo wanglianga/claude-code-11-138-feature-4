@@ -76,6 +76,20 @@ export const api = {
   failInject: (id, payload) => request("POST", `/api/jobs/${id}/fail-inject`, payload),
   recover: (id) => request("POST", `/api/jobs/${id}/recover`),
   verify: (id) => request("GET", `/api/jobs/${id}/verify`),
+
+  // 嵌套内容查找
+  sampleNested: () => request("POST", "/api/samples/nested-search"),
+  searchSessions: () => request("GET", "/api/search/sessions"),
+  searchSession: (id) => request("GET", `/api/search/sessions/${id}`),
+  createSearchSession: (payload) => request("POST", "/api/search/sessions", payload),
+  cancelSearchSession: (id) => request("POST", `/api/search/sessions/${id}/cancel`),
+  searchSource: (id) => request("GET", `/api/search/sessions/${id}/source`),
+  searchQueries: (id) => request("GET", `/api/search/sessions/${id}/queries`),
+  runSearchQuery: (id, term) =>
+    request("POST", `/api/search/sessions/${id}/queries`, { term }),
+  openHitWindow: (id, payload) =>
+    request("POST", `/api/search/sessions/${id}/window`, payload),
+  exportSearch: (id) => request("GET", `/api/search/sessions/${id}/export`),
 };
 
 export const TRANSIENT_PHASES = new Set([

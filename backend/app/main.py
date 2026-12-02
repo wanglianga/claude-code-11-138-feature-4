@@ -15,7 +15,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .manager import JobManager, ManagerError
-from .samples import build_bad_zip, build_sample_zip, build_target_sample
+from .samples import build_bad_zip, build_nested_search_zip, build_sample_zip, build_target_sample
+from .searchmanager import SearchManager, SearchManagerError
+from .searchrun import SourceChangedError
 from .zipreader import ZipRejectedError
 
 WORKSPACE = Path(os.environ.get("APP_WORKSPACE", "/data/workspace"))
@@ -34,6 +36,7 @@ DEFAULT_LIMITS = {
 }
 
 manager: JobManager | None = None
+search_manager: SearchManager | None = None
 
 
 class LoginIn(BaseModel):
@@ -53,12 +56,18 @@ def require_auth(authorization: str | None = Header(default=None)) -> str:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global manager
+    global manager, search_manager
     WORKSPACE.mkdir(parents=True, exist_ok=True)
     manager = JobManager(WORKSPACE)
+    search_manager = SearchManager(
+        WORKSPACE, manager.db, lambda aid: manager._archive_path(aid)  # noqa: SLF001
+    )
     summaries = manager.recover_on_startup()
+    search_summaries = search_manager.recover_on_startup()
     if summaries:
         print(f"[startup] 恢复处理: {summaries}")
+    if search_summaries:
+        print(f"[startup] 查找会话恢复处理: {search_summaries}")
     yield
     manager.db.close()
 
@@ -118,6 +127,23 @@ class FailInjectIn(BaseModel):
     fail_recovery: bool = False
 
 
+class SearchSessionIn(BaseModel):
+    archive_id: str
+    max_depth: int = Field(ge=0, le=64)
+    max_item_bytes: int = Field(gt=0)
+    max_total_bytes: int = Field(gt=0)
+
+
+class SearchQueryIn(BaseModel):
+    term: str = Field(min_length=1, max_length=256)
+
+
+class HitWindowIn(BaseModel):
+    chain: list[int]
+    cp_start: int = Field(ge=0)
+    cp_end: int = Field(ge=1)
+
+
 # ---------------- 错误处理 ----------------
 @app.exception_handler(ZipRejectedError)
 async def reject_handler(_request, exc: ZipRejectedError):
@@ -129,6 +155,18 @@ async def reject_handler(_request, exc: ZipRejectedError):
 async def manager_handler(_request, exc: ManagerError):
     return JSONResponse(status_code=409,
                         content={"error": "job_conflict", "detail": str(exc)})
+
+
+@app.exception_handler(SearchManagerError)
+async def search_manager_handler(_request, exc: SearchManagerError):
+    return JSONResponse(status_code=409,
+                        content={"error": "search_conflict", "detail": str(exc)})
+
+
+@app.exception_handler(SourceChangedError)
+async def source_changed_handler(_request, exc: SourceChangedError):
+    return JSONResponse(status_code=409,
+                        content={"error": "source_changed", "detail": str(exc)})
 
 
 @app.exception_handler(ValueError)
@@ -172,6 +210,13 @@ def sample_target(body: TargetIn):
     info = build_target_sample(root)
     return {"target_id": body.target_id,
             "tree": manager.target_tree(body.target_id), **info}
+
+
+@app.post("/api/samples/nested-search")
+def sample_nested_search():
+    path = WORKSPACE / "samples" / "sample-nested-search.zip"
+    meta = build_nested_search_zip(path)
+    return {"path": str(path), "meta": meta}
 
 
 # ---------------- 归档 ----------------
@@ -294,6 +339,62 @@ def recover_job(job_id: str):
 @app.get("/api/jobs/{job_id}/verify")
 def verify_job(job_id: str):
     return manager.verify_job(job_id)
+
+
+# ---------------- 嵌套内容查找 ----------------
+@app.post("/api/search/sessions")
+def create_search_session(body: SearchSessionIn):
+    return search_manager.create_session(
+        body.archive_id,
+        {"max_depth": body.max_depth,
+         "max_item_bytes": body.max_item_bytes,
+         "max_total_bytes": body.max_total_bytes},
+    )
+
+
+@app.get("/api/search/sessions")
+def list_search_sessions():
+    return search_manager.list_sessions()
+
+
+@app.get("/api/search/sessions/{session_id}")
+def get_search_session(session_id: str):
+    return search_manager.get_session(session_id)
+
+
+@app.post("/api/search/sessions/{session_id}/cancel")
+def cancel_search_session(session_id: str):
+    return search_manager.request_cancel(session_id)
+
+
+@app.get("/api/search/sessions/{session_id}/source")
+def search_source_status(session_id: str):
+    current, recorded, matches = search_manager.current_source_sha(session_id)
+    return {"archive_id": search_manager.get_session(session_id)["archive_id"],
+            "recorded_sha256": recorded, "current_sha256": current,
+            "source_matches": matches}
+
+
+@app.post("/api/search/sessions/{session_id}/queries")
+def create_search_query(session_id: str, body: SearchQueryIn):
+    return search_manager.run_query(session_id, body.term)
+
+
+@app.get("/api/search/sessions/{session_id}/queries")
+def list_search_queries(session_id: str):
+    return search_manager.list_queries(session_id)
+
+
+@app.post("/api/search/sessions/{session_id}/window")
+def open_hit_window(session_id: str, body: HitWindowIn):
+    return search_manager.open_hit_window(
+        session_id, body.chain, body.cp_start, body.cp_end
+    )
+
+
+@app.get("/api/search/sessions/{session_id}/export")
+def export_search_session(session_id: str):
+    return search_manager.export_manifest(session_id)
 
 
 # ---------------- 前端静态资源（生产模式） ----------------

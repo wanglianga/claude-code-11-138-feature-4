@@ -97,7 +97,11 @@ def read_archive(path: str) -> ZipArchive:
             data = fh.read()
     except OSError as exc:
         raise ZipRejectedError(f"无法读取归档: {exc}") from exc
+    return parse_archive_bytes(data, path)
 
+
+def parse_archive_bytes(data: bytes, path: str = "<bytes>") -> ZipArchive:
+    """对已读入内存的 ZIP 字节做同样严格的中央目录解析（嵌套内包使用）。"""
     eocd = _find_eocd(data)
     comment_len = _u16(data, eocd + 20)
     if eocd + 22 + comment_len != len(data):

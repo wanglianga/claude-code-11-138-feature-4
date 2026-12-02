@@ -8,6 +8,7 @@ frontend/.npm-cache/
 
 # 本地运行数据
 .e2e-data/
+backend/.dev-data/
 *.db
 *.db-wal
 *.db-shm
